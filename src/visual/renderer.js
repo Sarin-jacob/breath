@@ -36,6 +36,8 @@ export class Renderer {
     this.reduced = false;
     this.dim = 0;
     this.dimNow = 0;
+    this.focusY = 0.5; // vertical centre of the scene (0..1), eased
+    this.fy = 0.5;
     this.sprites = new Map();
     this.ripples = [];
     this.lastKind = null;
@@ -60,6 +62,7 @@ export class Renderer {
     this.scale = scale;
     this.particles = null;
     this.motes = null;
+    this.cy = this.h * (this.fy ?? 0.5);
   }
 
   setTheme(id) { if (id !== this.theme) { this.theme = id; this.particles = null; } }
@@ -91,6 +94,8 @@ export class Renderer {
     if (dh < -180) dh += 360;
     this.hueNow = (this.hueNow + dh * Math.min(1, dt * 0.8) + 360) % 360;
     this.dimNow += (this.dim - this.dimNow) * Math.min(1, dt * 1.5);
+    this.fy += (this.focusY - this.fy) * Math.min(1, dt * 2.5);
+    this.cy = this.h * this.fy;
     const hue = this.hueNow + (state.level - 0.5) * 16;
 
     if (state.kind !== this.lastKind) {
@@ -178,13 +183,13 @@ export class Renderer {
     ];
     for (const [a, b, rx, ry, ph, dh] of blobs) {
       const x = w / 2 + Math.cos(T * a + ph) * w * rx;
-      const y = h / 2 + Math.sin(T * b + ph * 1.3) * h * ry;
+      const y = this.cy + Math.sin(T * b + ph * 1.3) * h * ry;
       this.drawGlow(x, y, m * (0.55 + 0.15 * s.level), hue + dh, 0.2 + 0.08 * s.level, 70, 45);
     }
     this.motesLayer(c, T, hue);
     const r = m * (0.13 + 0.13 * s.level);
-    this.ripplesLayer(c, w / 2, h / 2, r, hue, t);
-    this.orb(c, w / 2, h / 2, r, hue, s.level);
+    this.ripplesLayer(c, w / 2, this.cy, r, hue, t);
+    this.orb(c, w / 2, this.cy, r, hue, s.level);
   }
 
   nebula(c, s, T, hue) {
@@ -202,7 +207,7 @@ export class Renderer {
       });
     }
     c.globalCompositeOperation = 'lighter';
-    this.drawGlow(w / 2, h / 2, m * (0.25 + 0.2 * s.level), hue, 0.35);
+    this.drawGlow(w / 2, this.cy, m * (0.25 + 0.2 * s.level), hue, 0.35);
     const R = m * 0.46 * (0.28 + 0.72 * s.level);
     const sz = this.scale;
     for (const p of this.particles) {
@@ -211,19 +216,19 @@ export class Renderer {
       const arm = a + p.rf * 2.4;
       const rr = R * p.rf + Math.sin(T * 0.3 + p.ph) * m * 0.01;
       const x = w / 2 + Math.cos(arm) * rr;
-      const y = h / 2 + Math.sin(arm) * rr * 0.92;
+      const y = this.cy + Math.sin(arm) * rr * 0.92;
       c.globalAlpha = 0.35 + 0.4 * (1 - p.rf);
       c.fillStyle = `hsl(${hue + p.dh},80%,${60 + 25 * (1 - p.rf)}%)`;
       c.fillRect(x, y, p.s * sz, p.s * sz);
     }
-    this.drawGlow(w / 2, h / 2, m * 0.05 * (1 + s.level), hue + 40, 0.9, 60, 85);
+    this.drawGlow(w / 2, this.cy, m * 0.05 * (1 + s.level), hue + 40, 0.9, 60, 85);
   }
 
   mandala(c, s, T, hue, t) {
     this.background(c, hue, 3);
     const { w, h, m } = this;
     const cx = w / 2;
-    const cy = h / 2;
+    const cy = this.cy;
     c.globalCompositeOperation = 'lighter';
     this.drawGlow(cx, cy, m * 0.5, hue, 0.25 + 0.15 * s.level, 60, 40);
     const rings = [
@@ -335,7 +340,7 @@ export class Renderer {
     this.background(c, hue, 2);
     const { w, h, m } = this;
     const cx = w / 2;
-    const cy = h / 2;
+    const cy = this.cy;
     // Flow direction follows the breath: out on inhale, in on exhale.
     const dir = s.kind === 'inhale' || s.kind === 'inhale2' ? 1 : s.kind === 'exhale' ? -1 : 0.08;
     const target = dir * 0.12 * (this.reduced ? 0.3 : 1);
@@ -372,14 +377,14 @@ export class Renderer {
     c.fillRect(0, 0, w, h);
     const r = m * (0.12 + 0.16 * s.level);
     c.globalCompositeOperation = 'lighter';
-    this.drawGlow(w / 2, h / 2, r * 1.6, hue, 0.08 + 0.06 * s.level, 50, 40);
+    this.drawGlow(w / 2, this.cy, r * 1.6, hue, 0.08 + 0.06 * s.level, 50, 40);
     c.globalCompositeOperation = 'source-over';
     c.globalAlpha = 0.75;
     c.strokeStyle = `hsl(${hue + 20},35%,78%)`;
     c.lineWidth = 1.5 * this.scale;
     c.beginPath();
-    c.arc(w / 2, h / 2, r, 0, TAU);
+    c.arc(w / 2, this.cy, r, 0, TAU);
     c.stroke();
-    this.ripplesLayer(c, w / 2, h / 2, r, hue, t);
+    this.ripplesLayer(c, w / 2, this.cy, r, hue, t);
   }
 }

@@ -112,6 +112,11 @@ class Voice {
     }));
   }
 
+  /** Whether `key` will be heard as itself (not a fallback). */
+  has(key) {
+    return this.mode === 'tts' ? !!PHRASES[key] : !!this.buffers[key]?.length;
+  }
+
   /** Seconds the phrase for `key` will take (best guess for TTS). */
   duration(key, v) {
     if (this.mode === 'clips') {
@@ -129,10 +134,12 @@ class Voice {
    * Speak `key` at audio-clock `time`. A new phrase always wins: anything still speaking fades
    * out as it starts. Returns the phrase length in seconds (0 if nothing will be heard).
    */
-  say(key, time, v, { maxDur } = {}) {
+  say(key, time, v, { maxDur, fallback } = {}) {
     const now = audio.now();
     time = Math.max(time, now);
     if (this.mode === 'clips') {
+      // Packs made before a phrase existed don't have it: use the fallback cue in the same voice.
+      if (!this.buffers[key]?.length && fallback) key = fallback;
       const list = this.buffers[key];
       if (!list?.length) return 0;
       const buf = list[chooseVariant(key, list.map((b) => b.duration), maxDur)];
@@ -154,7 +161,7 @@ class Voice {
       return buf.duration;
     }
     if (this.mode === 'tts') {
-      const texts = PHRASES[key];
+      const texts = PHRASES[key] || PHRASES[fallback];
       if (!texts) return 0;
       const text = texts[chooseVariant(key, texts.map((t) => ttsSeconds(t, v.rate)), maxDur)];
       const dur = ttsSeconds(text, v.rate);

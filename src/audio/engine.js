@@ -1,6 +1,6 @@
 // Audio graph, soundscape playback, cue tones and background-play plumbing.
 import { GENERATORS, getSoundscape } from './soundscapes.js';
-import { createClock, gain, osc, reverbIR, rng, filter } from './synth/util.js';
+import { createClock, gain, osc, reverbIR, rng, filter, noiseBuffer, panner } from './synth/util.js';
 import { strikeBowl } from './synth/tonal.js';
 import { assetUrl, decode, manifest } from './assets.js';
 import { db } from '../core/db.js';
@@ -124,6 +124,34 @@ function trackPlayer(ctx, out, tracks, startId) {
 // Routing Web Audio through a MediaStream <audio> element is unreliable on iOS Safari (it can
 // play silently), so there we output directly and rely on the Audio Session API instead.
 const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+/** A small, clear bell note (sine partials with a soft strike). */
+function ding(ctx, dest, t, f, vel = 1, decay = 1.1) {
+  const out = gain(ctx, 0);
+  out.connect(dest);
+  out.gain.setValueAtTime(0, t);
+  out.gain.linearRampToValueAtTime(0.32 * vel, t + 0.004);
+  out.gain.setTargetAtTime(0, t + 0.01, decay / 4);
+  for (const [ratio, amp] of [[1, 1], [2.76, 0.22], [5.4, 0.06]]) {
+    const x = osc(ctx, 'sine', f * ratio);
+    const g = gain(ctx, amp);
+    g.gain.setTargetAtTime(0, t + 0.01, (decay / 4) / ratio ** 0.5);
+    x.connect(g).connect(out);
+    x.start(t);
+    x.stop(t + decay * 1.6);
+  }
+  setTimeout(() => out.disconnect(), (t - ctx.currentTime + decay * 1.6 + 0.5) * 1000);
+}
+
+// Each phase has its own short, recognisable chime (C# pentatonic, so it blends with the music):
+// in-breath rises, out-breath falls, the full hold is one mid note, the empty pause one low note.
+const CHIMES = {
+  inhale: [[830.6, 0], [1108.7, 0.14]],
+  inhale2: [[1244.5, 0]],
+  hold: [[659.3, 0, 1.6]],
+  exhale: [[1108.7, 0], [830.6, 0.14]],
+  rest: [[415.3, 0, 1.4]],
+};
 
 class AudioEngine {
   ctx = null;
@@ -328,13 +356,17 @@ class AudioEngine {
     this.cueSub.connect(this.cues);
   }
 
-  /** Phase-change tone. style: glide | bell | soft */
-  tone(kind, time, dur, style = 'glide') {
+  /** Phase-change tone. style: chime | glide | bell | soft */
+  tone(kind, time, dur, style = 'chime') {
     const c = this.ctx;
     if (!c) return;
     const t = Math.max(time, c.currentTime);
     const up = kind === 'inhale' || kind === 'inhale2';
     const down = kind === 'exhale';
+    if (style === 'chime') {
+      for (const [f, at, decay] of CHIMES[kind] || CHIMES.hold) ding(c, this.cueSub, t + at, f, kind === 'rest' ? 0.75 : 0.9, decay);
+      return;
+    }
     if (style === 'bell') {
       const f = { inhale: 392, inhale2: 440, hold: 330, exhale: 262, rest: 196 }[kind] || 262;
       strikeBowl(c, this.cueSub, t, f, 0.5, 0.35);
@@ -371,6 +403,62 @@ class AudioEngine {
   bell(time, vel = 0.9) {
     if (!this.ctx) return;
     strikeBowl(this.ctx, this.cues, Math.max(time, this.ctx.currentTime), 277.2, vel, 1.2);
+  }
+
+  /** "Time's up": a gentle rising arpeggio resolving into a singing bowl. Returns its length. */
+  timeUp(time) {
+    if (!this.ctx) return 0;
+    const t = Math.max(time, this.ctx.currentTime);
+    [415.3, 554.4, 659.3, 830.6].forEach((f, i) => ding(this.ctx, this.cues, t + i * 0.32, f, 0.8, 1.8));
+    this.bell(t + 1.3, 0.9);
+    return 3;
+  }
+
+  /** Soft two-note heads-up, e.g. one minute before the end. */
+  warn(time) {
+    if (!this.ctx) return;
+    const t = Math.max(time, this.ctx.currentTime);
+    ding(this.ctx, this.cueSub, t, 659.3, 0.55, 1.4);
+    ding(this.ctx, this.cueSub, t + 0.35, 554.4, 0.55, 1.6);
+  }
+
+  /**
+   * An audible breath to pace with: airy noise that swells through the in-breath and
+   * releases through the out-breath. depth: normal | deep. mouth: exhale through the mouth.
+   */
+  breathe(kind, time, dur, { depth = 'normal', mouth = false } = {}) {
+    const c = this.ctx;
+    if (!c || !['inhale', 'inhale2', 'exhale'].includes(kind)) return;
+    const t = Math.max(time, c.currentTime);
+    const len = Math.max(0.5, (kind === 'inhale2' ? Math.min(dur, 1.2) : dur) * 0.94);
+    const amp = (depth === 'deep' ? 0.9 : 0.6) * (kind === 'inhale2' ? 0.8 : 1);
+    const src = c.createBufferSource();
+    src.buffer = noiseBuffer(c, 'pink', 6);
+    src.loop = true;
+    const hp = filter(c, 'highpass', 300);
+    const bp = filter(c, 'bandpass', 1500, 0.6);
+    const air = filter(c, 'highshelf', 3000);
+    air.gain.value = kind === 'exhale' && mouth ? -6 : 4;
+    const g = gain(c, 0);
+    src.connect(hp).connect(bp).connect(air).connect(g).connect(panner(c, 0)).connect(this.cueSub);
+    g.gain.setValueAtTime(0, t);
+    if (kind === 'exhale') {
+      // Out-breath: a quick release that tails away; mouth breaths are lower and warmer.
+      bp.frequency.setValueAtTime(mouth ? 900 : 1500, t);
+      bp.frequency.exponentialRampToValueAtTime(mouth ? 500 : 900, t + len);
+      g.gain.linearRampToValueAtTime(amp, t + Math.min(0.35, len * 0.15));
+      g.gain.linearRampToValueAtTime(amp * 0.55, t + len * 0.7);
+      g.gain.linearRampToValueAtTime(0, t + len);
+    } else {
+      // In-breath: builds as the lungs fill, rising slightly in pitch.
+      bp.frequency.setValueAtTime(1300, t);
+      bp.frequency.exponentialRampToValueAtTime(2300, t + len);
+      g.gain.linearRampToValueAtTime(amp * 0.6, t + len * 0.2);
+      g.gain.linearRampToValueAtTime(amp, t + len * 0.75);
+      g.gain.linearRampToValueAtTime(0, t + len);
+    }
+    src.start(t, Math.random() * 5);
+    src.stop(t + len + 0.1);
   }
 }
 

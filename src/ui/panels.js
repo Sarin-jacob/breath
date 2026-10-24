@@ -52,8 +52,8 @@ export function applyGuidance(mode) {
   setPrefs((p) => {
     p.guidance = mode;
     if (mode === 'visual') Object.assign(p.cues, { voice: false, tone: false, label: true, ring: true });
-    if (mode === 'audio') Object.assign(p.cues, { voice: true, label: true });
-    if (mode === 'both') Object.assign(p.cues, { voice: true, label: true, ring: true });
+    if (mode === 'audio') Object.assign(p.cues, { voice: true, tone: true, label: true });
+    if (mode === 'both') Object.assign(p.cues, { voice: true, tone: true, label: true, ring: true });
     if (mode !== 'visual' && p.voice.source === 'off') p.voice.source = 'auto';
   });
 }
@@ -160,12 +160,27 @@ export function openPatternPicker({ back } = {}) {
     setup(body, api) {
       bindSliders(body, sliderFmts);
       bindForm(body, api);
-      actions(body, { 'pick-pattern': (b) => { setPrefs((p) => (p.pattern = b.dataset.id)); api.rerender(); } });
+      actions(body, {
+        'pick-pattern': (b) => { setPrefs((p) => (p.pattern = b.dataset.id)); api.rerender(); },
+        'open-guide': () => openGuideScreen(),
+      });
     },
     render: () => (audio.sessionActive ? '<p class="text-sm text-white/50 mb-4">A new pattern starts with your next session.</p>' : '')
       + patternCards(prefs.pattern)
-      + (prefs.pattern === 'custom' ? `<div class="mt-4">${customSliders()}</div>` : ''),
+      + (prefs.pattern === 'custom' ? `<div class="mt-4">${customSliders()}</div>` : '')
+      + (!audio.sessionActive && prefs.pattern !== 'free' ? `<button class="mt-4 w-full rounded-full px-4 py-2.5 text-sm bg-white/10 hover:bg-white/20 inline-flex items-center justify-center gap-2" data-action="open-guide">${icon.info} How to do ${esc(resolvePattern(prefs.pattern, prefs.custom).name)}</button>` : ''),
   });
+}
+
+/** The exercise guide lives on its own screen (main.js). */
+const openGuideScreen = () => document.dispatchEvent(new Event('breath:guide'));
+
+/** Play the four phase chimes in order: in, hold, out, rest. */
+export async function hearChimes() {
+  if (!(await audio.ensure())) return;
+  audio.setVolumes({ cues: 0.5 });
+  const t = audio.now() + 0.05;
+  ['inhale', 'hold', 'exhale', 'rest'].forEach((k, i) => audio.tone(k, t + i * 0.9, 2, prefs.toneStyle));
 }
 
 // ------------------------------------------------------------------ duration
@@ -401,6 +416,9 @@ export function openSettings(tab = 'guide') {
         },
         'hear-pack': (b) => hearPack(b.dataset.id),
         'hear-tts': hearTts,
+        'hear-chimes': () => hearChimes(),
+        'hear-end': async () => { if (await audio.ensure()) audio.timeUp(audio.now() + 0.05); },
+        'open-guide': () => openGuideScreen(),
         'open-sounds': () => openSoundPicker({ back: reopen('sound') }),
         'open-patterns': () => openPatternPicker({ back: reopen('breath') }),
         'preview-current': () => togglePreview(prefs.sound.scape, () => api.rerender()),
@@ -485,12 +503,18 @@ export function openSettings(tab = 'guide') {
           + section('On screen', toggle('cues.label', p.cues.label, 'Breath words', '“Breathe in”, “Hold”, “Breathe out”')
             + toggle('cues.ring', p.cues.ring, 'Progress ring', 'A thin ring tracing each phase')
             + toggle('cues.countdown', p.cues.countdown, 'Countdown', 'Seconds left in each phase'))
-          + section('Sound cues', toggle('cues.voice', p.cues.voice, 'Spoken guidance', 'A calm voice names each phase')
+          + section('Sound cues', toggle('cues.tone', p.cues.tone, 'Phase chimes', 'A distinct chime for each stage: rising as you breathe in, falling as you breathe out, one mid note for a full hold, one low note for an empty pause.')
+            + `<div class="flex items-center gap-2 pt-1 pb-2"><div class="flex-1 min-w-0">${segmented('toneStyle', p.toneStyle, [['chime', 'Chimes'], ['glide', 'Glide'], ['bell', 'Bowl'], ['soft', 'Tick']])}</div>
+                <button class="shrink-0 rounded-full px-3 py-2 text-xs bg-white/10 hover:bg-white/20 inline-flex items-center gap-1.5" data-action="hear-chimes">${icon.play} Hear</button></div>`
+            + toggle('cues.voice', p.cues.voice, 'Spoken guidance', 'A calm voice names each phase')
+            + toggle('cues.firstCycle', p.cues.firstCycle, 'Explain the first breath', 'Talks you through each stage of the first cycle, with tips on screen and an example breath sound')
+            + toggle('cues.breathSound', p.cues.breathSound, 'Breath sound', 'A soft, audible breath to pace with — handy for deep and slow patterns')
             + toggle('cues.count', p.cues.count, 'Count out loud', 'Counts the seconds after each phrase in longer phases')
-            + toggle('cues.intro', p.cues.intro, 'Welcome & closing words', 'A short settling-in, one gentle reminder, and a soft return')
-            + toggle('cues.tone', p.cues.tone, 'Tones', 'A soft sound at each phase change — with or instead of the voice')
-            + `<div class="pt-2">${segmented('toneStyle', p.toneStyle, [['glide', 'Rising glide'], ['bell', 'Bowl'], ['soft', 'Soft tick']])}</div>`,
+            + toggle('cues.intro', p.cues.intro, 'Welcome & closing words', 'A short settling-in, one gentle reminder, and a soft return'),
             p.guidance === 'visual' ? 'Sound cues are silent in <b>Visual</b> mode — switch to Audio or Both to hear them.' : '')
+          + section('Timer', toggle('cues.endChime', p.cues.endChime, 'Time’s-up chime', 'A short rising chime and a bowl when a timed session ends. Plays in every mode.')
+            + toggle('cues.warn', p.cues.warn, 'One-minute warning', 'Two soft notes a minute before the end')
+            + `<button class="mt-1 rounded-full px-3 py-1.5 text-xs bg-white/10 hover:bg-white/20 inline-flex items-center gap-1.5" data-action="hear-end">${icon.play} Hear the time’s-up chime</button>`)
           + section('Touch', toggle('cues.haptic', p.cues.haptic, 'Vibration', 'Gentle pulses at each phase (Android). Great with the screen off.'));
       case 'voice': {
         ttsCache ||= await voice.ttsVoices();
@@ -540,6 +564,9 @@ export function openSettings(tab = 'guide') {
         return section('Pattern', `<div class="flex items-center gap-3 rounded-2xl bg-white/5 p-4">
             <span class="flex-1"><span class="block font-medium">${esc(resolvePattern(p.pattern, p.custom).name)}</span><span class="block text-xs text-white/50">${esc(resolvePattern(p.pattern, p.custom).tag)}</span></span>
             <button class="rounded-full px-3 py-1.5 text-xs bg-white text-black" data-action="open-patterns">Change</button></div>`)
+          + section('Exercise guide', segmented('guideMode', p.guideMode, [['first', 'First time'], ['always', 'Every time'], ['never', 'Never']])
+            + `<button class="mt-3 rounded-full px-3 py-1.5 text-xs bg-white/10 hover:bg-white/20 inline-flex items-center gap-1.5" data-action="open-guide">${icon.info} How to do ${esc(resolvePattern(p.pattern, p.custom).name)}</button>`,
+            'Before a session: what the exercise is for, the position to take, what to do at each stage and an example of the pace.')
           + section('Custom pattern', customSliders(), 'Used when the pattern is set to Custom.')
           + section('Session length', segmented('duration', p.duration, DURATIONS.map((d) => [d, d ? String(d) : '∞'])), 'Minutes. ∞ keeps going until you stop.');
       case 'visual':

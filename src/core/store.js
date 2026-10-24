@@ -2,7 +2,10 @@
 const KEY = 'breath.prefs.v1';
 const STATS_KEY = 'breath.stats.v1';
 
+const VERSION = 2;
+
 export const DEFAULTS = {
+  v: VERSION,
   onboarded: false,
   guidance: 'both', // visual | audio | both
   cues: {
@@ -11,10 +14,16 @@ export const DEFAULTS = {
     countdown: false, // seconds shown on screen
     voice: true, // spoken cues
     count: false, // spoken counting
-    tone: false, // soft tones at phase changes
+    tone: true, // a distinct chime at each phase change
+    breathSound: false, // an audible breath to pace with
+    firstCycle: true, // explain each stage during the first cycle
+    endChime: true, // chime when the time is up
+    warn: false, // soft chime one minute before the end
     haptic: false, // vibration (Android)
     intro: true, // welcome / closing words
   },
+  guideMode: 'first', // exercise guide before a session: first (once per pattern) | always | never
+  guideSeen: {}, // { [patternId]: true }
   voice: {
     source: 'auto', // auto | clips | tts | off
     pack: 'aria',
@@ -23,7 +32,7 @@ export const DEFAULTS = {
     pitch: 0.9,
     volume: 0.85,
   },
-  toneStyle: 'glide', // glide | bell | soft
+  toneStyle: 'chime', // chime | glide | bell | soft
   sound: {
     scape: 'drone',
     mode: 'live', // live (generative) | recorded (baked loops, lighter on battery)
@@ -65,7 +74,14 @@ function safeSet(key, v) {
 }
 
 const listeners = new Set();
-export const prefs = merge(clone(DEFAULTS), safeGet(KEY) || {});
+const saved = safeGet(KEY) || {};
+export const prefs = merge(clone(DEFAULTS), saved);
+if (saved.onboarded && (saved.v || 1) < 2) {
+  // v2 introduced distinct phase chimes; switch them on for anyone who hears guidance.
+  prefs.cues.tone = prefs.guidance !== 'visual';
+  prefs.toneStyle = 'chime';
+}
+prefs.v = VERSION;
 
 /** Update prefs with a mutator or a partial object; persists and notifies. */
 export function setPrefs(update) {

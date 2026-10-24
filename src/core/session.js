@@ -6,6 +6,7 @@
 // anything already scheduled simply resumes in place.
 import { BreathEngine } from './breath-engine.js';
 import { resolvePattern } from '../data/patterns.js';
+import { getGuide } from '../data/guides.js';
 import { NUMBER_KEYS } from '../data/phrases.js';
 import { audio } from '../audio/engine.js';
 import { voice } from '../audio/voice.js';
@@ -20,6 +21,9 @@ export class Session extends EventTarget {
     super();
     this.prefs = prefs;
     this.pattern = resolvePattern(prefs.pattern, prefs.custom);
+    this.guide = getGuide(this.pattern.id);
+    const out = this.guide.steps.exhale?.say;
+    this.mouthExhale = out === 'how_exhale_mouth' || out === 'how_exhale_sigh';
     this.pending = new Map(); // haptic timers: id → { time, fn }
     this.ended = false;
     this.engine = null;
@@ -115,15 +119,28 @@ export class Session extends EventTarget {
       }
       this.settleAt = null;
     }
+    // Optional heads-up a minute before a timed session ends.
+    if (p.cues.warn && !this.warned && this.endAt !== Infinity && this.endAt - this.engine.t0 > 150 && now + LOOKAHEAD > this.endAt - 60) {
+      audio.warn(this.endAt - 60);
+      this.warned = true;
+    }
     this.scheduledUntil = Math.max(this.scheduledUntil, until);
     if (now >= this.endAt) this.finish(true);
+  }
+
+  /** During the first cycle each stage is explained (spoken and subtitled). */
+  teaching(cycle) {
+    return cycle === 0 && this.prefs.cues.firstCycle && !!this.guide.steps && this.pattern.phases.length > 0;
   }
 
   cue(ev) {
     const p = this.prefs;
     let spoke = 0;
+    const step = this.teaching(ev.cycle) ? this.guide.steps[ev.kind] : null;
     if (this.audible && this.voiceMode !== 'off') {
-      spoke = voice.say(ev.kind, ev.time, p.voice, { maxDur: ev.dur - 0.2 });
+      spoke = step?.say
+        ? voice.say(step.say, ev.time, p.voice, { fallback: ev.kind })
+        : voice.say(ev.kind, ev.time, p.voice, { maxDur: ev.dur - 0.2 });
       if (p.cues.count && ev.dur >= 3) {
         // Count the seconds after the phrase has finished: "Breathe in … three, four, five".
         let free = ev.time + spoke + 0.1;
@@ -138,6 +155,10 @@ export class Session extends EventTarget {
       }
     }
     if (this.audible && (p.cues.tone || (this.toneFallback && !spoke))) audio.tone(ev.kind, ev.time, ev.dur, p.toneStyle);
+    // An audible breath shows the pace and depth — always during the teaching cycle.
+    if (this.audible && (p.cues.breathSound || step)) {
+      audio.breathe(ev.kind, ev.time, ev.dur, { depth: this.guide.breath, mouth: this.mouthExhale });
+    }
     if (p.cues.haptic && navigator.vibrate) this.later(ev.time, () => navigator.vibrate(HAPTIC[ev.kind] || [20]));
     this.dispatchEvent(new CustomEvent('phase', { detail: ev }));
   }
@@ -196,8 +217,9 @@ export class Session extends EventTarget {
     const elapsed = this.engine ? this.engine.elapsed(now) : 0;
     if (wasPaused) await audio.ensure(); // let the fade-out actually play
     if (natural) {
-      if (this.voiceMode !== 'off' && this.prefs.cues.intro && this.audible) voice.say('end', this.now() + 1.2, this.prefs.voice);
-      audio.bell(this.now() + 0.2);
+      // The time's-up chime plays in every guidance mode — you always know when you're done.
+      const chime = this.prefs.cues.endChime ? audio.timeUp(this.now() + 0.2) : 0;
+      if (this.voiceMode !== 'off' && this.prefs.cues.intro && this.audible) voice.say('end', this.now() + 0.6 + chime, this.prefs.voice);
       audio.stopScape(9);
     } else {
       audio.stopScape(2.5);
