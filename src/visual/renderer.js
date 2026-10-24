@@ -14,15 +14,15 @@ const TAU = Math.PI * 2;
 
 function glowSprite(hue, sat = 80, light = 60) {
   const c = document.createElement('canvas');
-  c.width = c.height = 256;
+  c.width = c.height = 128; // blurry by nature, so small sprites scale up invisibly
   const g = c.getContext('2d');
-  const grd = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+  const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
   grd.addColorStop(0, `hsla(${hue},${sat}%,${light}%,1)`);
   grd.addColorStop(0.25, `hsla(${hue},${sat}%,${light}%,0.55)`);
   grd.addColorStop(0.6, `hsla(${hue},${sat}%,${light * 0.8}%,0.12)`);
   grd.addColorStop(1, `hsla(${hue},${sat}%,${light}%,0)`);
   g.fillStyle = grd;
-  g.fillRect(0, 0, 256, 256);
+  g.fillRect(0, 0, 128, 128);
   return c;
 }
 
@@ -69,12 +69,19 @@ export class Renderer {
   setHue(h) { this.hue = h; }
 
   sprite(h, s, l) {
-    const key = `${Math.round(h) % 360}-${s}-${l}`;
-    if (!this.sprites.has(key)) {
-      if (this.sprites.size > 80) this.sprites.clear();
-      this.sprites.set(key, glowSprite(Math.round(h) % 360, s, l));
+    // Hue in 4° steps (invisible on a soft glow) so breathing colour shifts reuse sprites
+    // instead of allocating new canvases every frame.
+    const hue = ((Math.round(h / 4) * 4) % 360 + 360) % 360;
+    const key = `${hue}-${s}-${l}`;
+    let sp = this.sprites.get(key);
+    if (sp) {
+      this.sprites.delete(key); // refresh recency
+    } else {
+      sp = glowSprite(hue, s, l);
+      if (this.sprites.size >= 240) this.sprites.delete(this.sprites.keys().next().value);
     }
-    return this.sprites.get(key);
+    this.sprites.set(key, sp);
+    return sp;
   }
 
   drawGlow(x, y, r, h, alpha, s = 80, l = 60) {

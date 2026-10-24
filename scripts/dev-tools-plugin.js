@@ -1,5 +1,7 @@
 // Dev-server-only API backing the /dev/ studio page. Never included in the build.
-import { generateVoicePack, listVoices, readManifest, removeAsset, saveAmbience, synth } from './lib/voicegen.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { AUDIO_DIR, generateVoicePack, listVoices, readManifest, removeAsset, saveAmbience, synth } from './lib/voicegen.js';
 import { engineStatus } from './lib/tts-engines.js';
 
 const MAX_BODY = 40 * 1024 * 1024;
@@ -39,6 +41,18 @@ export function devTools() {
     name: 'breath-dev-tools',
     apply: 'serve',
     configureServer(server) {
+      // Serve generated audio straight from disk: the watcher ignores public/audio (so saving
+      // doesn't reload the page), which means Vite wouldn't know about newly created files.
+      server.middlewares.use((req, res, next) => {
+        const pathname = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+        if (req.method !== 'GET' || !pathname.startsWith('/audio/')) return next();
+        const rel = pathname.slice('/audio/'.length);
+        const file = path.resolve(AUDIO_DIR, rel);
+        if (!file.startsWith(AUDIO_DIR + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return next();
+        res.setHeader('Content-Type', file.endsWith('.json') ? 'application/json' : 'audio/mpeg');
+        res.setHeader('Cache-Control', 'no-store');
+        fs.createReadStream(file).pipe(res);
+      });
       server.middlewares.use(async (req, res, next) => {
         if (!req.url.startsWith('/__dev/')) return next();
         if (!allowed(req)) return json(res, { error: 'forbidden' }, 403);

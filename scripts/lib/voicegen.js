@@ -4,7 +4,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { PHRASES } from '../../src/data/phrases.js';
-import { getEngine } from './tts-engines.js';
+import { ENGINES, getEngine } from './tts-engines.js';
 
 export const ROOT = path.resolve(import.meta.dirname, '../..');
 export const AUDIO_DIR = path.join(ROOT, 'public', 'audio');
@@ -32,7 +32,17 @@ export async function listVoices() {
 
 /** Synthesize one utterance with the active engine, returning an MP3 Buffer. */
 export async function synth(text, opts) {
-  const buf = await (await getEngine()).synth(text, opts);
+  // A preset can pin its engine (e.g. Piper voices); otherwise the configured one is used.
+  const engine = opts.engine ? ENGINES[opts.engine] : await getEngine();
+  if (!engine) throw new Error(`Unknown TTS engine "${opts.engine}"`);
+  if (opts.engine) {
+    const ok = await engine.available();
+    if (ok !== true) throw new Error(`${engine.label}: ${ok}`);
+  }
+  if (engine.id === 'piper' && !opts.piper) {
+    throw new Error(`uses the cloud voice ${opts.voice}; set up Azure Speech or edge-tts to rebuild it`);
+  }
+  const buf = await engine.synth(text, opts);
   if (!buf?.length) throw new Error('empty audio');
   return buf;
 }
@@ -91,6 +101,8 @@ export async function generateVoicePack(preset, { onProgress = () => {}, phrases
     label: preset.label || id,
     desc: preset.desc || '',
     voice: preset.voice,
+    engine: preset.engine,
+    piper: preset.piper,
     rate: preset.rate,
     pitch: preset.pitch,
     bytes,

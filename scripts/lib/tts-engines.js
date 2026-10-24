@@ -2,9 +2,8 @@
 //
 //   azure  — Microsoft Azure Speech (official API, same neural voices as Edge).
 //            Set AZURE_SPEECH_KEY and AZURE_SPEECH_REGION (free tier is plenty).
-//   piper  — Piper, free neural TTS that runs fully offline.
-//            Set PIPER_BIN (path to the piper executable) and PIPER_MODEL (.onnx voice),
-//            or give a preset its own `piper` model path.
+//   piper  — Piper, free neural TTS that runs fully offline. `npm run piper:setup` installs
+//            it plus the preset voices into tools/piper. Presets choose model + speaker.
 //   edge   — the open-source `edge-tts` CLI, if you have it installed (pip install edge-tts).
 //            Set EDGE_TTS_BIN if it isn't on PATH. Unofficial; check the terms before publishing.
 //
@@ -141,28 +140,59 @@ function wavToMp3(wav) {
   return Buffer.concat(parts.map((p) => Buffer.from(p)));
 }
 
+// Piper lives in tools/piper (see `npm run piper:setup`); PIPER_BIN / PIPER_VOICES override.
+const PIPER_DIR = path.join(ROOT, 'tools', 'piper');
+const piperBin = () => env('PIPER_BIN') || path.join(PIPER_DIR, 'piper', process.platform === 'win32' ? 'piper.exe' : 'piper');
+const piperVoices = () => env('PIPER_VOICES') || path.join(PIPER_DIR, 'voices');
+
+/** Resolve a preset's model: a name like "en_US-arctic-medium", or a path to an .onnx file. */
+function piperModel(model) {
+  model ||= env('PIPER_MODEL');
+  if (!model) return null;
+  return /[\\/]|\.onnx$/.test(model) ? model : path.join(piperVoices(), `${model}.onnx`);
+}
+
 const piper = {
   id: 'piper',
   label: 'Piper (offline)',
   async available() {
-    if (!env('PIPER_BIN')) return 'Set PIPER_BIN (piper executable) and PIPER_MODEL (.onnx voice)';
-    return (await canRun(env('PIPER_BIN'), ['--help'])) ? true : `Cannot run ${env('PIPER_BIN')}`;
+    if (!fs.existsSync(piperBin())) return 'Run “npm run piper:setup” (or set PIPER_BIN)';
+    return (await canRun(piperBin(), ['--help'])) ? true : `Cannot run ${piperBin()}`;
   },
-  async synth(text, { rate = '0%', piper: model }) {
-    model ||= env('PIPER_MODEL');
-    if (!model) throw new Error('No Piper voice: set PIPER_MODEL or a preset’s "piper" model');
+  /**
+   * opts.piper = { model, speaker, noise, noiseW } — noise/noiseW below Piper's defaults
+   * (0.667 / 0.8) give a steadier, calmer delivery.
+   */
+  async synth(text, { rate = '0%', piper: cfg = {} }) {
+    const model = piperModel(typeof cfg === 'string' ? cfg : cfg.model);
+    if (!model) throw new Error('No Piper voice: give the preset a piper model or set PIPER_MODEL');
+    if (!fs.existsSync(model)) throw new Error(`Piper voice not found: ${model} (run “npm run piper:setup”)`);
     const out = tmpFile('wav');
     // Slower speech = larger length scale.
-    const lengthScale = (1 / (1 + (parseFloat(rate) || 0) / 100)).toFixed(2);
+    const lengthScale = (1 / (1 + (parseFloat(rate) || 0) / 100)).toFixed(3);
+    const args = ['--model', model, '--length_scale', lengthScale, '--output_file', out];
+    if (cfg.speaker != null) args.push('--speaker', String(cfg.speaker));
+    if (cfg.noise != null) args.push('--noise_scale', String(cfg.noise));
+    if (cfg.noiseW != null) args.push('--noise_w', String(cfg.noiseW));
     try {
-      await run(env('PIPER_BIN'), ['--model', model, '--length_scale', lengthScale, '--output_file', out], { input: text });
+      await run(piperBin(), args, { input: text });
       return wavToMp3(await fsp.readFile(out));
     } finally {
       fsp.rm(out, { force: true });
     }
   },
   async voices() {
-    return [];
+    if (!fs.existsSync(piperVoices())) return [];
+    return fs.readdirSync(piperVoices()).filter((f) => f.endsWith('.onnx')).flatMap((f) => {
+      const id = f.replace(/\.onnx$/, '');
+      let speakers = {};
+      try { speakers = JSON.parse(fs.readFileSync(path.join(piperVoices(), `${f}.json`), 'utf8')).speaker_id_map || {}; } catch {}
+      const locale = id.split('-')[0].replace('_', '-');
+      const names = Object.keys(speakers);
+      return names.length
+        ? names.map((s) => ({ id: `${id}#${speakers[s]}`, name: `${id} · ${s}`, locale, gender: '' }))
+        : [{ id, name: id, locale, gender: '' }];
+    });
   },
 };
 

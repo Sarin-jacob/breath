@@ -10,7 +10,8 @@
     "voices": "node scripts/generate-voices.js",
     "deploy": "vite build && gh-pages -d dist -b gh-pages --dotfiles --nojekyll",
     "test": "node --test \"test/*.test.js\"",
-    "icons": "node scripts/make-icons.js"
+    "icons": "node scripts/make-icons.js",
+    "piper:setup": "node scripts/setup-piper.js"
   },
   "devDependencies": {
     "@breezystack/lamejs": "^1.2.7",

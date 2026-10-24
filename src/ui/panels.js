@@ -597,7 +597,8 @@ export function openSettings(tab = 'guide') {
               <button class="rounded-full px-4 py-2 text-sm bg-white/10 hover:bg-white/20" data-action="onboarding">Replay intro</button>
               <button class="rounded-full px-4 py-2 text-sm bg-white/10 hover:bg-white/20 text-red-200" data-action="reset">Reset</button>
             </div>`, 'Everything is stored only on this device.')
-          + section('About', `<p class="text-sm text-white/55">Breath ${esc(__APP_VERSION__)}</p>`)
+          + section('About', `<p class="text-sm text-white/55">Breath ${esc(__APP_VERSION__)}</p>
+            <p class="text-xs text-white/40 mt-2 leading-relaxed">Arjun, Meera, Kristin and Cori are made with Piper (MIT) from the CMU ARCTIC corpus and LibriVox public-domain recordings. Other voices: Microsoft neural TTS.</p>`)
           + section('Care', '<p class="text-sm text-white/55 leading-relaxed">Breathe gently and never strain. If you feel dizzy, return to normal breathing. Don’t use breathwork or brainwave audio while driving or in water. If you are pregnant or have a heart, lung or seizure condition, choose soft patterns and check with your doctor.</p>');
       }
     }

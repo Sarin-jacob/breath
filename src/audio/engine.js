@@ -13,7 +13,7 @@ export function buildScape(ctx, out, opts) {
   const scape = getSoundscape(opts.scapeId);
   const wet = gain(ctx, 0.9);
   const conv = ctx.createConvolver();
-  conv.buffer = reverbIR(ctx, 6, 2.4);
+  conv.buffer = reverbIR(ctx, 4, 2.2); // shorter tail = much less audio-thread work on phones
   const wetOut = gain(ctx, 0.55);
   wet.connect(conv).connect(wetOut).connect(out);
   const r = rng(opts.seed);
@@ -333,9 +333,11 @@ class AudioEngine {
 
   /** Dip the music under speech. */
   duck(time, dur) {
+    // Gentle and slow on purpose: a deep, fast dip on every cue makes steady textures
+    // like ocean or rain sound like they hiccup.
     const g = this.duckGain.gain;
-    g.setTargetAtTime(0.55, time - 0.05, 0.08);
-    g.setTargetAtTime(1, time + dur, 0.4);
+    g.setTargetAtTime(0.8, Math.max(this.ctx.currentTime, time - 0.25), 0.25);
+    g.setTargetAtTime(1, time + dur, 0.9);
   }
 
   playBuffer(buffer, time, bus = this.voice) {

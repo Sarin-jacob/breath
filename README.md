@@ -44,11 +44,13 @@ Put the settings in a `.env.local` file at the project root (it's git-ignored), 
 | Engine | Setup | Notes |
 |---|---|---|
 | **Azure Speech** (recommended) | `AZURE_SPEECH_KEY=…`, `AZURE_SPEECH_REGION=eastus` | Official API with the same neural voices as the bundled packs (Aria, Guy, Sonia…). The free tier is 500k characters a month, and one pack is about 600. |
-| **Piper** | `PIPER_BIN=…/piper`, `PIPER_MODEL=…/en_US-voice.onnx` | Free neural TTS that runs fully offline. Check each voice model's licence. |
+| **Piper** | `npm run piper:setup` | Free neural TTS that runs fully offline. Installs the engine and the preset voices into `tools/piper` (git-ignored, about 350 MB). The **Arjun**, **Meera**, **Kristin** and **Cori** packs use it, so `npm run voices arjun meera kristin cori` rebuilds them with no account or internet. |
 | **edge-tts CLI** | `pip install edge-tts` (or `EDGE_TTS_BIN=…`) | Third-party tool for Edge's online voices. Unofficial, so check the terms before publishing clips. |
 | **System voice** | `TTS_ENGINE=system` | Windows/macOS built-in voices. Zero setup but robotic. Only used when chosen explicitly. |
 
-`TTS_ENGINE=azure|piper|edge|system` picks one when several are set up. The studio's Voice tab shows which engine is active.
+Piper presets always use Piper. The cloud presets (Aria, Guy, Sonia, Ryan, Neerja, Natasha) need Azure or edge-tts, and a rebuild without one leaves them untouched. `TTS_ENGINE=azure|piper|edge|system` picks the engine for presets that don't name one.
+
+**Voice credits:** Piper (MIT). Arjun and Meera come from the CMU ARCTIC corpus (speakers `ksp` and `axb`, free licence). Kristin and Cori were trained on LibriVox public-domain recordings. The studio's Voice tab shows which engine is active.
 
 ## Offline strategy
 
