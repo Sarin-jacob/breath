@@ -72,10 +72,13 @@ export class BreathEngine {
     return out;
   }
 
-  /** Absolute time at which the cycle containing `now` ends (for graceful stops). */
-  cycleEnd(now) {
-    if (this.free) return now;
-    const e = this.elapsed(now);
-    return this.t0 + Math.ceil(e / this.cycle) * this.cycle;
+  /**
+   * First full-cycle boundary at or after absolute `time` (assuming no pause in between),
+   * so a timed session ends after a complete out-breath.
+   */
+  boundaryAfter(time) {
+    if (this.free) return time;
+    const e = Math.max(0, time - this.t0);
+    return this.t0 + Math.ceil(e / this.cycle - 1e-9) * this.cycle;
   }
 }

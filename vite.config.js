@@ -2,15 +2,20 @@ import { defineConfig } from 'vite';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { devTools } from './scripts/dev-tools-plugin.js';
+import pkg from './package.json' with { type: 'json' };
 
 export default defineConfig({
   // Relative base so the build works at https://<user>.github.io/breath/ (or any sub-path).
   base: './',
+  define: {
+    __APP_VERSION__: JSON.stringify(`${pkg.version} · ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`),
+  },
   plugins: [
     tailwindcss(),
     devTools(),
     VitePWA({
-      registerType: 'autoUpdate',
+      // 'prompt': a new version waits and is applied between sessions, never mid-meditation.
+      registerType: 'prompt',
       injectRegister: false,
       includeAssets: ['icons/*.svg', 'icons/*.png', 'audio/manifest.json'],
       manifest: {

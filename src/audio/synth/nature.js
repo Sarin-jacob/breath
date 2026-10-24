@@ -61,7 +61,7 @@ export function rain(ctx, o) {
 }
 
 export function ocean(ctx, o) {
-  const L = layerBus(ctx, o.out, 0.8 * o.level, 4);
+  const L = layerBus(ctx, o.out, 1.15 * o.level, 4);
   const body = L.keep(noiseSource(ctx, 'brown'));
   const surf = L.keep(noiseSource(ctx, 'pink'));
   const bodyLp = L.keep(filter(ctx, 'lowpass', 300));

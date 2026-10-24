@@ -1,10 +1,17 @@
 // Dev-server-only API backing the /dev/ studio page. Never included in the build.
-import { generateVoicePack, listEdgeVoices, readManifest, removeAsset, saveAmbience, synth } from './lib/voicegen.js';
+import { generateVoicePack, listVoices, readManifest, removeAsset, saveAmbience, synth } from './lib/voicegen.js';
+import { engineStatus } from './lib/tts-engines.js';
+
+const MAX_BODY = 40 * 1024 * 1024;
 
 const readBody = (req) =>
   new Promise((resolve, reject) => {
     const chunks = [];
-    req.on('data', (c) => chunks.push(c));
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BODY) { reject(new Error('body too large')); req.destroy(); } else chunks.push(c);
+    });
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
@@ -15,6 +22,17 @@ const json = (res, data, status = 200) => {
   res.end(JSON.stringify(data));
 };
 
+/**
+ * These endpoints write and delete files, so only the studio itself may call them:
+ * same-origin requests carrying a custom header (which other sites can't send without CORS).
+ */
+function allowed(req) {
+  if (req.headers['x-breath-dev'] !== '1') return false;
+  const origin = req.headers.origin;
+  if (!origin) return true; // same-origin GET/HEAD
+  try { return new URL(origin).host === req.headers.host; } catch { return false; }
+}
+
 export function devTools() {
   let voiceCache;
   return {
@@ -23,35 +41,34 @@ export function devTools() {
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         if (!req.url.startsWith('/__dev/')) return next();
+        if (!allowed(req)) return json(res, { error: 'forbidden' }, 403);
         const url = new URL(req.url, 'http://x');
         try {
           switch (`${req.method} ${url.pathname}`) {
             case 'GET /__dev/manifest':
               return json(res, await readManifest());
-            case 'GET /__dev/edge-voices':
-              voiceCache ||= await listEdgeVoices();
+            case 'GET /__dev/engines':
+              return json(res, await engineStatus());
+            case 'GET /__dev/voices':
+              voiceCache ||= await listVoices();
               return json(res, voiceCache);
             case 'POST /__dev/tts': {
-              const { text, voice, rate, pitch } = JSON.parse(await readBody(req));
-              const mp3 = await synth(text, { voice, rate, pitch });
+              const { text, voice, rate, pitch, piper } = JSON.parse(await readBody(req));
+              const mp3 = await synth(String(text).slice(0, 500), { voice, rate, pitch, piper });
               res.setHeader('Content-Type', 'audio/mpeg');
               return res.end(mp3);
             }
-            case 'POST /__dev/voice-pack': {
-              const preset = JSON.parse(await readBody(req));
-              return json(res, await generateVoicePack(preset));
-            }
-            case 'POST /__dev/ambience': {
-              const meta = Object.fromEntries(url.searchParams);
-              return json(res, await saveAmbience(meta, await readBody(req)));
-            }
+            case 'POST /__dev/voice-pack':
+              return json(res, await generateVoicePack(JSON.parse(await readBody(req))));
+            case 'POST /__dev/ambience':
+              return json(res, await saveAmbience(Object.fromEntries(url.searchParams), await readBody(req)));
             case 'DELETE /__dev/asset':
               return json(res, await removeAsset(url.searchParams.get('kind'), url.searchParams.get('id')));
             default:
               return json(res, { error: 'not found' }, 404);
           }
         } catch (e) {
-          console.error('[dev-tools]', e);
+          console.error('[dev-tools]', e.message);
           return json(res, { error: e.message }, 500);
         }
       });

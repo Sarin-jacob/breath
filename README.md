@@ -6,7 +6,8 @@ A calm, captivating breathing and meditation app. It's a static PWA that install
 - **Guidance your way:** visual, audio or both. Options include on-screen words, a progress ring, a countdown, natural recorded voices, device text-to-speech, your own recorded voice, tones and vibration.
 - **Soundscapes generated live on the device** (they never loop): Deep Drone, Mantra/Om (chant flows on the out-breath, with tanpura and singing bowls), Singing Bowls, Lo-fi, Rainfall, Ocean (waves build as you breathe in), Forest Stream, Campfire, Dark/Metal Ambient, Brainwave (binaural/isochronic), Pure Noise, Silence, and **My Music** (import your own files). Each one describes what it feels like and who it suits. Layers, intensity, tone and breath-sync are all adjustable.
 - **Trance visuals:** Aurora Orb, Nebula, Mandala, Moonlit Sea, Hypnotic Tunnel, Void. Nothing ever flashes, and they respect reduced motion.
-- **Background play:** audio is routed through a media element with Media Session lock-screen controls. Cues are scheduled ahead on the audio clock, so they stay in time when the screen is off. Wake lock is optional.
+- **Background play:** audio is routed through a media element with Media Session lock-screen controls (on iOS it plays directly, because that routing can go silent there). Cues are scheduled ahead on the audio clock, so they stay in time when the screen is off. Wake lock is optional.
+- **Updates never interrupt a session.** A new version waits and installs the next time you're back on the home screen.
 - All preferences and stats are stored on the device (localStorage / IndexedDB).
 
 ## Scripts
@@ -17,8 +18,10 @@ npm run dev       # app at http://localhost:5173, studio at http://localhost:517
 npm run build     # production build in dist/
 npm run preview   # serve the build (test offline / install)
 npm run deploy    # build and push dist/ to the gh-pages branch
-npm run voices    # (re)generate every voice pack with neural TTS
+npm test          # timing-model and bundled-asset tests
+npm run voices    # (re)generate every voice pack (needs a TTS engine, see below)
 npm run voices aria guy   # only these presets
+npm run icons     # re-render the app icons
 ```
 
 `npm run deploy` needs a GitHub remote (`git remote add origin …`). Then set **Settings → Pages → Branch: gh-pages**. The build uses relative paths, so it works at `https://<user>.github.io/breath/`.
@@ -27,10 +30,23 @@ npm run voices aria guy   # only these presets
 
 `npm run dev` then open `/dev/`. The studio is never shipped.
 
-- **Voice packs:** audition every clip, try any Microsoft Edge neural voice with custom rate and pitch, and generate or rebuild packs. Each pack contains every cue from `src/data/phrases.js`, with several phrasings per cue that the app rotates through.
+- **Voice packs:** audition every clip, try voices with custom rate and pitch, and generate or rebuild packs. Each pack contains every cue from `src/data/phrases.js`, with several phrasings per cue that the app rotates through. A failed generation never touches the existing pack.
 - **Recorded ambience:** listen to any soundscape live, adjust layers, intensity, tone and seed, then **record** seamless MP3 loops (rendered offline, with a pre-roll so there's no fade-in). You can save several variants per soundscape. In the app, *Sound → Playback → Recorded loop* plays them. They use less battery and are more reliable in the background on phones.
 
-Files go to `public/audio/`, and `public/audio/manifest.json` indexes them. Voice TTS needs an internet connection while generating. The app only plays the saved files.
+Files go to `public/audio/`, and `public/audio/manifest.json` indexes them. The app only plays the saved files, so no TTS service is involved at runtime.
+
+### Text-to-speech engines (for generating voice packs)
+
+Put the settings in a `.env.local` file at the project root (it's git-ignored), then restart `npm run dev`.
+
+| Engine | Setup | Notes |
+|---|---|---|
+| **Azure Speech** (recommended) | `AZURE_SPEECH_KEY=…`, `AZURE_SPEECH_REGION=eastus` | Official API with the same neural voices as the bundled packs (Aria, Guy, Sonia…). The free tier is 500k characters a month, and one pack is about 600. |
+| **Piper** | `PIPER_BIN=…/piper`, `PIPER_MODEL=…/en_US-voice.onnx` | Free neural TTS that runs fully offline. Check each voice model's licence. |
+| **edge-tts CLI** | `pip install edge-tts` (or `EDGE_TTS_BIN=…`) | Third-party tool for Edge's online voices. Unofficial, so check the terms before publishing clips. |
+| **System voice** | `TTS_ENGINE=system` | Windows/macOS built-in voices. Zero setup but robotic. Only used when chosen explicitly. |
+
+`TTS_ENGINE=azure|piper|edge|system` picks one when several are set up. The studio's Voice tab shows which engine is active.
 
 ## Offline strategy
 
@@ -49,7 +65,8 @@ src/
   visual/          canvas renderer + themes
   ui/              home/session (main.js), onboarding, settings & pickers
 dev/               Breath Studio
-scripts/           voice generation, dev-server API, icon generator
+scripts/           voice generation + TTS engines, dev-server API, icon generator
+test/              node:test suites (npm test)
 ```
 
 ## Care

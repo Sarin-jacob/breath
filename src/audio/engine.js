@@ -79,11 +79,59 @@ function loopPlayer(ctx, out, buffer, clock, xfade = 3) {
   };
 }
 
+/**
+ * Plays the user's imported tracks as a looping playlist. Streams through a media element so
+ * even hour-long files never get decoded into memory.
+ */
+function trackPlayer(ctx, out, tracks, startId) {
+  let i = Math.max(0, tracks.findIndex((t) => t.id === startId));
+  const el = new Audio();
+  el.preload = 'auto';
+  el.loop = tracks.length === 1;
+  const src = ctx.createMediaElementSource(el);
+  const bus = gain(ctx, 0);
+  src.connect(bus).connect(out);
+  bus.gain.setTargetAtTime(1, ctx.currentTime, 0.8);
+  let url = null;
+  let stopped = false;
+  const load = () => {
+    if (url) URL.revokeObjectURL(url);
+    url = URL.createObjectURL(tracks[i].blob);
+    el.src = url;
+    el.play().catch(() => {});
+  };
+  el.onended = () => { if (!stopped) { i = (i + 1) % tracks.length; load(); } };
+  el.onerror = () => { if (!stopped && tracks.length > 1) { i = (i + 1) % tracks.length; load(); } };
+  load();
+  return {
+    breath() {},
+    pause() { el.pause(); },
+    resume() { if (!stopped) el.play().catch(() => {}); },
+    stop(fade = 2) {
+      stopped = true;
+      bus.gain.cancelScheduledValues(ctx.currentTime);
+      bus.gain.setTargetAtTime(0, ctx.currentTime, fade / 4);
+      setTimeout(() => {
+        el.pause();
+        el.removeAttribute('src');
+        if (url) URL.revokeObjectURL(url);
+        try { src.disconnect(); bus.disconnect(); } catch {}
+      }, fade * 1000 + 200);
+    },
+  };
+}
+
+// Routing Web Audio through a MediaStream <audio> element is unreliable on iOS Safari (it can
+// play silently), so there we output directly and rely on the Audio Session API instead.
+const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
 class AudioEngine {
   ctx = null;
   scape = null;
   mediaEl = null;
   background = false;
+  owner = null; // the Session currently using the audio, or 'preview'
+  previewing = null; // prefs.sound snapshot being previewed
 
   get ready() { return !!this.ctx; }
   now() { return this.ctx ? this.ctx.currentTime : performance.now() / 1000; }
@@ -112,13 +160,16 @@ class AudioEngine {
       this.voice = gain(c, 0.85);
       this.music.connect(this.duckGain).connect(this.master);
       this.cues.connect(this.master);
+      this.cueSub = gain(c, 1);
+      this.cueSub.connect(this.cues);
       this.voice.connect(this.master);
       this.setBackground(background);
     }
     if (this.ctx.state !== 'running') {
       try { await this.ctx.resume(); } catch {}
     }
-    this.mediaEl?.play().catch(() => {});
+    if (this.routedToElement) this.mediaEl.play().catch(() => {});
+    this.scape?.resume?.();
     return true;
   }
 
@@ -130,7 +181,8 @@ class AudioEngine {
     this.background = on;
     if (!this.ctx) return;
     try { this.limiter.disconnect(); } catch {}
-    if (on && this.ctx.createMediaStreamDestination) {
+    this.routedToElement = false;
+    if (on && !IS_IOS && this.ctx.createMediaStreamDestination) {
       this.streamDest ||= this.ctx.createMediaStreamDestination();
       if (!this.mediaEl) {
         this.mediaEl = document.createElement('audio');
@@ -138,10 +190,12 @@ class AudioEngine {
         this.mediaEl.srcObject = this.streamDest.stream;
       }
       this.limiter.connect(this.streamDest);
+      this.routedToElement = true;
       this.mediaEl.play().catch(() => {
-        // Autoplay refused: fall back to direct output.
+        // Autoplay refused: fall back to direct output so sound is never lost.
         try { this.limiter.disconnect(); } catch {}
         this.limiter.connect(this.ctx.destination);
+        this.routedToElement = false;
       });
     } else {
       this.mediaEl?.pause();
@@ -159,6 +213,7 @@ class AudioEngine {
 
   async suspend() {
     this.mediaEl?.pause();
+    this.scape?.pause?.();
     if (this.ctx?.state === 'running') await this.ctx.suspend();
   }
 
@@ -170,11 +225,9 @@ class AudioEngine {
     const token = (this.token = Symbol());
     if (scape.id === 'silence') return;
     if (scape.id === 'mine') {
-      const track = s.track ? await db.get('tracks', s.track) : (await db.all('tracks'))[0];
-      if (!track || token !== this.token) return;
-      const buf = await this.ctx.decodeAudioData(await track.blob.arrayBuffer());
-      if (token !== this.token) return;
-      this.scape = loopPlayer(this.ctx, this.music, buf, this.clock, 4);
+      const tracks = await db.all('tracks').catch(() => []);
+      if (!tracks.length || token !== this.token) return;
+      this.scape = trackPlayer(this.ctx, this.music, tracks, s.track);
       return;
     }
     if (s.mode === 'recorded') {
@@ -211,16 +264,43 @@ class AudioEngine {
     this.scape?.breath(ev);
   }
 
-  /** Short, non-intrusive preview of a soundscape (onboarding / settings). */
-  async preview(s, seconds = 8) {
-    await this.playScape(s, { synced: false });
-    clearTimeout(this.previewTimer);
-    this.previewTimer = setTimeout(() => this.stopScape(2), seconds * 1000);
+  get sessionActive() {
+    return this.owner && this.owner !== 'preview' && !this.owner.ended;
   }
 
-  stopPreview() {
+  /**
+   * Short preview of a soundscape (onboarding / settings). Never interrupts a running session.
+   * Returns false if it could not preview.
+   */
+  async preview(s, seconds = 10, onEnd) {
+    if (this.sessionActive) return false;
+    await this.ensure();
+    this.owner = 'preview';
+    this.previewing = s;
+    this.previewEnd = onEnd;
+    this.setVolumes({ music: s.volume });
+    await this.playScape(s, { synced: false });
     clearTimeout(this.previewTimer);
-    this.stopScape(1);
+    this.previewTimer = setTimeout(() => this.stopPreview(2), seconds * 1000);
+    return true;
+  }
+
+  /** Re-apply changed settings to a running preview. */
+  refreshPreview(s) {
+    if (!this.previewing || this.sessionActive) return;
+    this.previewing = s;
+    this.setVolumes({ music: s.volume });
+    this.playScape(s, { synced: false });
+  }
+
+  stopPreview(fade = 1) {
+    if (!this.previewing) return;
+    clearTimeout(this.previewTimer);
+    this.previewing = null;
+    const cb = this.previewEnd;
+    this.previewEnd = null;
+    if (!this.sessionActive) this.stopScape(fade);
+    cb?.();
   }
 
   /** Dip the music under speech. */
@@ -238,6 +318,16 @@ class AudioEngine {
     return src;
   }
 
+  /** Silence every phase tone already scheduled ahead (on stop). */
+  cancelCues() {
+    if (!this.ctx) return;
+    const old = this.cueSub;
+    old.gain.setTargetAtTime(0, this.ctx.currentTime, 0.03);
+    setTimeout(() => old.disconnect(), 300);
+    this.cueSub = gain(this.ctx, 1);
+    this.cueSub.connect(this.cues);
+  }
+
   /** Phase-change tone. style: glide | bell | soft */
   tone(kind, time, dur, style = 'glide') {
     const c = this.ctx;
@@ -247,12 +337,12 @@ class AudioEngine {
     const down = kind === 'exhale';
     if (style === 'bell') {
       const f = { inhale: 392, inhale2: 440, hold: 330, exhale: 262, rest: 196 }[kind] || 262;
-      strikeBowl(c, this.cues, t, f, 0.5, 0.35);
+      strikeBowl(c, this.cueSub, t, f, 0.5, 0.35);
       return;
     }
     const g = gain(c, 0);
     const lp = filter(c, 'lowpass', 1400);
-    g.connect(lp).connect(this.cues);
+    g.connect(lp).connect(this.cueSub);
     if (style === 'soft') {
       const x = osc(c, 'sine', up ? 660 : down ? 440 : 550);
       x.connect(g);

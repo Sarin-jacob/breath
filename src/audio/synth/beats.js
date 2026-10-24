@@ -53,7 +53,7 @@ function ep(ctx, dest, t, midi, vel, len, wobble) {
 }
 
 export function lofi(ctx, o) {
-  const L = layerBus(ctx, o.out, 0.75 * o.level, 2);
+  const L = layerBus(ctx, o.out, 0.42 * o.level, 2);
   const bpm = 68 + o.intensity * 12;
   const step = 60 / bpm / 4;
   const swing = 0.14;
@@ -151,7 +151,7 @@ export function lofi(ctx, o) {
 
 export function metal(ctx, o) {
   // Slow, huge, distorted power chords that bloom and ring out — heavy yet hypnotic.
-  const L = layerBus(ctx, o.out, 0.5 * o.level, 3);
+  const L = layerBus(ctx, o.out, 0.3 * o.level, 3);
   const drive = L.keep(ctx.createWaveShaper());
   drive.curve = tanhCurve(8 + o.intensity * 22);
   drive.oversample = '2x';

@@ -8,13 +8,14 @@
     "build": "vite build",
     "preview": "vite preview",
     "voices": "node scripts/generate-voices.js",
-    "deploy": "vite build && gh-pages -d dist -b gh-pages --dotfiles"
+    "deploy": "vite build && gh-pages -d dist -b gh-pages --dotfiles --nojekyll",
+    "test": "node --test \"test/*.test.js\"",
+    "icons": "node scripts/make-icons.js"
   },
   "devDependencies": {
     "@breezystack/lamejs": "^1.2.7",
     "@tailwindcss/vite": "^4.3.3",
     "gh-pages": "^6.3.0",
-    "msedge-tts": "^2.0.8",
     "tailwindcss": "^4.3.3",
     "vite": "^8.3.1",
     "vite-plugin-pwa": "^1.3.0"

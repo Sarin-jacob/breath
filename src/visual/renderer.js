@@ -26,20 +26,6 @@ function glowSprite(hue, sat = 80, light = 60) {
   return c;
 }
 
-function grainPattern(ctx) {
-  const c = document.createElement('canvas');
-  c.width = c.height = 128;
-  const g = c.getContext('2d');
-  const img = g.createImageData(128, 128);
-  for (let i = 0; i < img.data.length; i += 4) {
-    const v = Math.random() * 255;
-    img.data[i] = img.data[i + 1] = img.data[i + 2] = v;
-    img.data[i + 3] = 255;
-  }
-  g.putImageData(img, 0, 0);
-  return ctx.createPattern(c, 'repeat');
-}
-
 export class Renderer {
   constructor(canvas) {
     this.canvas = canvas;
@@ -54,7 +40,6 @@ export class Renderer {
     this.ripples = [];
     this.lastKind = null;
     this.tunnelPhase = 0;
-    this.grain = grainPattern(this.ctx);
     this.resize();
     addEventListener('resize', () => this.resize());
   }
@@ -118,11 +103,6 @@ export class Renderer {
     c.globalAlpha = 1;
     (this[this.theme] || this.aurora).call(this, c, state, T, hue, t);
 
-    // Film grain for depth and to hide gradient banding.
-    c.globalCompositeOperation = 'overlay';
-    c.globalAlpha = 0.05;
-    c.fillStyle = this.grain;
-    c.fillRect(0, 0, this.w, this.h); // static grain: texture without shimmer
     c.globalCompositeOperation = 'source-over';
     if (this.dimNow > 0.01) {
       c.globalAlpha = this.dimNow;
@@ -306,7 +286,7 @@ export class Renderer {
     }
     // Moon.
     const mx = w * 0.5;
-    const my = h * 0.26;
+    const my = h * 0.3;
     const mr = m * 0.055;
     c.globalCompositeOperation = 'lighter';
     this.drawGlow(mx, my, mr * 7, hue + 20, 0.25 + 0.2 * s.level, 40, 60);

@@ -1,5 +1,5 @@
 // Breath Studio — dev-only tool (npm run dev → /dev/).
-//  • Voices: generate cue packs with neural text-to-speech, audition every clip, add custom voices.
+//  • Voices: generate cue packs with text-to-speech (see scripts/lib/tts-engines.js), audition every clip.
 //  • Ambience: audition generative soundscapes, render seamless recorded loop variants to MP3.
 // Saved files land in public/audio and are listed in public/audio/manifest.json.
 import '../src/style.css';
@@ -13,14 +13,15 @@ import { esc, fmtBytes } from './helpers.js';
 
 const root = document.getElementById('studio');
 const api = async (path, opts = {}) => {
-  const r = await fetch(`/__dev/${path}`, opts);
+  const r = await fetch(`/__dev/${path}`, { ...opts, headers: { ...opts.headers, 'x-breath-dev': '1' } });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
   return r.headers.get('content-type')?.includes('json') ? r.json() : r.blob();
 };
 
 let tab = 'voices';
 let man = { voices: [], ambience: [] };
-let edgeVoices = null;
+let edgeVoices = null; // voice list from the active engine
+let engines = null;
 let busy = '';
 const player = new Audio();
 
@@ -39,7 +40,7 @@ const state = {
 };
 
 async function refresh() {
-  man = await api('manifest');
+  [man, engines] = await Promise.all([api('manifest'), engines || api('engines')]);
   render();
 }
 
@@ -63,11 +64,22 @@ function render() {
 
 // ------------------------------------------------------------------ voices
 
+function engineBanner() {
+  if (!engines) return '';
+  const active = engines.engines.find((e) => e.id === engines.active);
+  return `<section class="glass rounded-3xl p-5 mb-6 text-sm">
+    ${active ? `<p>Text-to-speech engine: <b>${esc(active.label)}</b></p>`
+      : '<p class="text-amber-200">No text-to-speech engine is set up yet — existing packs keep working, but new ones can’t be generated.</p>'}
+    <ul class="mt-2 text-white/55 grid gap-1">${engines.engines.map((e) => `<li>${e.ok ? '✓' : '·'} ${esc(e.label)}${e.ok ? '' : ` — ${esc(e.hint)}`}</li>`).join('')}</ul>
+    <p class="mt-2 text-white/40">Put settings in <code>.env.local</code> (git-ignored) and restart <code>npm run dev</code>. Choose one with <code>TTS_ENGINE=azure|piper|edge</code>.</p>
+  </section>`;
+}
+
 function voicesView() {
   const installed = new Set(man.voices.map((v) => v.id));
   const c = state.custom;
-  const enVoices = (edgeVoices || []).filter((v) => v.Locale.startsWith('en-'));
-  return `
+  const enVoices = (edgeVoices || []).filter((v) => String(v.locale).startsWith('en-'));
+  return engineBanner() + `
   <section class="glass rounded-3xl p-6 mb-6">
     <h2 class="text-lg mb-1">Installed packs</h2>
     <p class="text-xs text-white/45 mb-4">Each pack = ${Object.values(PHRASES).flat().length} clips (${Object.keys(PHRASES).length} cues, several phrasings each; the app rotates variants).</p>
@@ -96,8 +108,8 @@ function voicesView() {
   <section class="glass rounded-3xl p-6">
     <h2 class="text-lg mb-3">Custom voice</h2>
     <div class="grid sm:grid-cols-2 gap-3 text-sm">
-      <label>Edge neural voice
-        ${edgeVoices ? `<select data-f="voice" class="mt-1 w-full rounded-xl bg-white/10 px-3 py-2">${enVoices.map((v) => `<option ${v.ShortName === c.voice ? 'selected' : ''} value="${v.ShortName}">${v.ShortName} · ${v.Gender}</option>`).join('')}</select>`
+      <label>Voice name
+        ${edgeVoices ? `<select data-f="voice" class="mt-1 w-full rounded-xl bg-white/10 px-3 py-2">${enVoices.map((v) => `<option ${v.id === c.voice ? 'selected' : ''} value="${esc(v.id)}">${esc(v.name)} · ${esc(v.gender)}</option>`).join('')}</select>`
           : `<div class="mt-1 flex gap-2"><input data-f="voice" value="${esc(c.voice)}" class="flex-1 rounded-xl bg-white/10 px-3 py-2">${btn('load-voices', 'Load list')}</div>`}
       </label>
       <label>Pack id (a–z, 0–9)<input data-f="id" value="${esc(c.id)}" placeholder="e.g. ava" class="mt-1 w-full rounded-xl bg-white/10 px-3 py-2"></label>
@@ -260,7 +272,7 @@ root.addEventListener('click', async (e) => {
   if (a === 'play') { player.src = d.src; player.play(); }
   if (a === 'try') work('Synthesizing…', () => tts(d.voice, d.rate, d.pitch, state.sample));
   if (a === 'try-custom') work('Synthesizing…', () => tts(state.custom.voice, state.custom.rate, state.custom.pitch, state.sample));
-  if (a === 'load-voices') work('Loading voice list…', async () => { edgeVoices = await api('edge-voices'); });
+  if (a === 'load-voices') work('Loading voice list…', async () => { edgeVoices = await api('voices'); });
   if (a === 'gen-preset' || a === 'regen') {
     const preset = VOICE_PRESETS.find((p) => p.id === d.id) || man.voices.find((v) => v.id === d.id);
     work(`Generating ${preset.label} pack (~30s)…`, () => api('voice-pack', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(preset) }));

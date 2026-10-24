@@ -11,9 +11,12 @@ export function el(html) {
   return t.content.firstElementChild;
 }
 
-/** Delegate clicks on [data-action] within root to handlers[action](el, event). */
+/**
+ * Delegate clicks on [data-action] within root to handlers[action](el, event).
+ * Bind once per root element (not per render); returns an unbind function.
+ */
 export function actions(root, handlers) {
-  root.addEventListener('click', (e) => {
+  const onClick = (e) => {
     const t = e.target.closest('[data-action]');
     if (!t || !root.contains(t)) return;
     const fn = handlers[t.dataset.action];
@@ -21,7 +24,9 @@ export function actions(root, handlers) {
       e.preventDefault();
       fn(t, e);
     }
-  });
+  };
+  root.addEventListener('click', onClick);
+  return () => root.removeEventListener('click', onClick);
 }
 
 export const icon = {
@@ -88,10 +93,12 @@ export const section = (title, body, hint = '') => `
 let openSheet = null;
 
 /**
- * Open a bottom sheet (centered panel on desktop). render(body) fills it and may re-render.
- * Returns { close, body, rerender }.
+ * Open a bottom sheet (centered panel on desktop).
+ *   setup(body, api)  runs once — bind listeners here (they survive re-renders).
+ *   render(body, api) fills the body; may be async; called again by api.rerender().
+ *   onClose(replaced) runs when the sheet closes; replaced = another sheet took its place.
  */
-export function sheet({ title, render, onClose, wide = false }) {
+export function sheet({ title, setup, render, onClose, wide = false }) {
   openSheet?.close(true);
   const host = document.getElementById('sheets');
   const root = el(`<div class="sheet-closed fixed inset-0 pointer-events-auto flex items-end sm:items-center justify-center">
@@ -106,19 +113,23 @@ export function sheet({ title, render, onClose, wide = false }) {
   </div>`);
   host.appendChild(root);
   const body = root.querySelector('.sheet-body');
+  let token = 0;
   const api = {
     body,
-    rerender() {
+    async rerender() {
+      const mine = ++token;
       const top = body.scrollTop;
-      render(body, api);
+      const html = await render(body, api);
+      if (mine !== token || openSheet !== api) return;
+      if (typeof html === 'string') body.innerHTML = html;
       body.scrollTop = top;
     },
-    close(immediate = false) {
+    close(replaced = false) {
       if (openSheet !== api) return;
       openSheet = null;
       removeEventListener('keydown', onKey);
-      onClose?.();
-      if (immediate) return root.remove();
+      onClose?.(replaced);
+      if (replaced) return root.remove();
       root.classList.add('sheet-closed');
       setTimeout(() => root.remove(), 450);
     },
@@ -127,12 +138,14 @@ export function sheet({ title, render, onClose, wide = false }) {
   addEventListener('keydown', onKey);
   root.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) api.close(); });
   openSheet = api;
-  render(body, api);
+  setup?.(body, api);
+  api.rerender();
   requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('sheet-closed')));
   return api;
 }
 
 export const closeSheet = () => openSheet?.close();
+export const isSheetOpen = () => !!openSheet;
 
 // ---------- toast ----------
 let toastTimer;

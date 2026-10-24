@@ -1,15 +1,14 @@
-// Neural TTS → MP3 clips, used by both `npm run voices` and the /dev tool.
+// Text-to-speech → MP3 clips, used by both `npm run voices` and the /dev studio.
 // Runs only on the developer machine; the shipped app just plays the saved files.
-import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
+// See tts-engines.js for the supported engines and how to configure them.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { PHRASES } from '../../src/data/phrases.js';
+import { getEngine } from './tts-engines.js';
 
 export const ROOT = path.resolve(import.meta.dirname, '../..');
 export const AUDIO_DIR = path.join(ROOT, 'public', 'audio');
 const MANIFEST = path.join(AUDIO_DIR, 'manifest.json');
-const VOICES_URL =
-  'https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list?trustedclienttoken=6A5AA1D4EAFF4E9FB37E23D68491D6F4';
 
 export async function readManifest() {
   try {
@@ -26,47 +25,31 @@ export async function writeManifest(m) {
   return m;
 }
 
-export async function listEdgeVoices() {
-  const res = await fetch(VOICES_URL, { signal: AbortSignal.timeout(15000) });
-  if (!res.ok) throw new Error(`voice list HTTP ${res.status}`);
-  return res.json();
+/** Voices offered by the active engine (for the studio's picker). */
+export async function listVoices() {
+  return (await getEngine()).voices();
 }
 
-const withTimeout = (p, ms, what) =>
-  Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what} timed out`)), ms))]);
-
-/** Synthesize one utterance, returning an MP3 Buffer. */
-export async function synth(text, { voice, rate = '-20%', pitch = '0%' }) {
-  const tts = new MsEdgeTTS();
-  try {
-    await withTimeout(tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3), 15000, 'connect');
-    const { audioStream } = tts.toStream(escapeXml(text), { rate, pitch });
-    const chunks = [];
-    await withTimeout(
-      (async () => { for await (const c of audioStream) chunks.push(c); })(),
-      30000,
-      'synthesis',
-    );
-    const buf = Buffer.concat(chunks);
-    if (!buf.length) throw new Error('empty audio');
-    return buf;
-  } finally {
-    tts.close();
-  }
+/** Synthesize one utterance with the active engine, returning an MP3 Buffer. */
+export async function synth(text, opts) {
+  const buf = await (await getEngine()).synth(text, opts);
+  if (!buf?.length) throw new Error('empty audio');
+  return buf;
 }
-
-const escapeXml = (s) => s.replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[c]);
 
 /**
  * Generate a full voice pack (every phrase × every variant) and register it in the manifest.
  * preset: { id, label, desc, voice, rate, pitch }
  */
 export async function generateVoicePack(preset, { onProgress = () => {}, phrases = PHRASES } = {}) {
-  const id = preset.id.replace(/[^a-z0-9_-]/gi, '').toLowerCase();
+  const id = safeId(preset.id);
   if (!id) throw new Error('invalid pack id');
   const dir = path.join(AUDIO_DIR, 'voice', id);
-  await fs.rm(dir, { recursive: true, force: true });
-  await fs.mkdir(dir, { recursive: true });
+  // Build into a scratch folder and swap it in only when every clip succeeded,
+  // so a failing engine never destroys a pack the app already uses.
+  const tmp = `${dir}.tmp-${process.pid}`;
+  await fs.rm(tmp, { recursive: true, force: true });
+  await fs.mkdir(tmp, { recursive: true });
 
   const jobs = Object.entries(phrases).flatMap(([key, texts]) => texts.map((text, i) => ({ key, i, text })));
   const clips = {};
@@ -87,13 +70,21 @@ export async function generateVoicePack(preset, { onProgress = () => {}, phrases
         }
       }
       const file = `${job.key}-${job.i}.mp3`;
-      await fs.writeFile(path.join(dir, file), buf);
+      await fs.writeFile(path.join(tmp, file), buf);
       (clips[job.key] ||= [])[job.i] = `voice/${id}/${file}`;
       bytes += buf.length;
       onProgress(++done, jobs.length, job);
     }
   }
-  await Promise.all([worker(), worker(), worker()]);
+  try {
+    await Promise.all([worker(), worker(), worker()]);
+  } catch (e) {
+    queue.length = 0;
+    await fs.rm(tmp, { recursive: true, force: true });
+    throw e;
+  }
+  await fs.rm(dir, { recursive: true, force: true });
+  await fs.rename(tmp, dir);
 
   const entry = {
     id,
@@ -111,7 +102,11 @@ export async function generateVoicePack(preset, { onProgress = () => {}, phrases
   return entry;
 }
 
+const safeId = (id) => String(id || '').replace(/[^a-z0-9_-]/gi, '').toLowerCase();
+
 export async function removeAsset(kind, id) {
+  id = safeId(id);
+  if (!id) throw new Error('invalid id');
   const m = await readManifest();
   if (kind === 'voice') {
     m.voices = m.voices.filter((v) => v.id !== id);
@@ -119,14 +114,15 @@ export async function removeAsset(kind, id) {
   } else {
     const entry = m.ambience.find((a) => a.id === id);
     m.ambience = m.ambience.filter((a) => a.id !== id);
-    if (entry) await fs.rm(path.join(AUDIO_DIR, entry.file), { force: true });
+    if (entry && /^ambience\/[a-z0-9_-]+\.mp3$/.test(entry.file)) await fs.rm(path.join(AUDIO_DIR, entry.file), { force: true });
   }
   return writeManifest(m);
 }
 
 export async function saveAmbience({ id, soundscape, label, duration }, mp3) {
-  id = id.replace(/[^a-z0-9_-]/gi, '').toLowerCase();
+  id = safeId(id);
   if (!id) throw new Error('invalid ambience id');
+  if (!mp3?.length) throw new Error('empty recording');
   const file = `ambience/${id}.mp3`;
   await fs.mkdir(path.join(AUDIO_DIR, 'ambience'), { recursive: true });
   await fs.writeFile(path.join(AUDIO_DIR, file), mp3);
