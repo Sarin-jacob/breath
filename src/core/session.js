@@ -90,8 +90,9 @@ export class Session extends EventTarget {
   get started() { return !!this.engine; }
   get paused() { return !!this.engine?.paused; }
 
+  /** What to show: the breath state at the moment the sound is actually heard. */
   state() {
-    const now = this.now();
+    const now = audio.heardNow();
     if (now < this.engine.t0) return { kind: 'lead', level: 0.06, p: 0, remaining: this.engine.t0 - now, elapsed: 0 };
     return this.engine.stateAt(now);
   }

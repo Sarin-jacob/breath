@@ -277,7 +277,7 @@ async function playDemo() {
     audio.tone(ev.kind, ev.time, ev.dur, prefs.toneStyle);
     audio.breathe(ev.kind, ev.time, ev.dur, { depth: d.guide.breath, mouth: d.mouth });
   }
-  Object.assign(d, { engine, clock: () => audio.now(), playing: true });
+  Object.assign(d, { engine, clock: () => audio.heardNow(), playing: true });
   d.timer = setTimeout(() => stopDemo(false), (engine.cycle * cycles + 0.8) * 1000);
   updateDemoButton();
 }

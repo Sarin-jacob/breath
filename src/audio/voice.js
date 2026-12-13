@@ -23,11 +23,21 @@ function chooseVariant(key, durations, maxDur) {
   return pick;
 }
 
-/** Remove leading/trailing silence so a cue starts exactly when its phase does. */
+// Every clip is brought to the same speech loudness with headroom to spare, so a phrase sits
+// clearly over the music without driving the master limiter (packs arrive peak-normalised to
+// ~0 dBFS, and home recordings can be anything).
+const SPEECH_RMS = 10 ** (-17 / 20);
+const SPEECH_PEAK = 10 ** (-4 / 20);
+
+/**
+ * Remove leading/trailing silence so a cue starts exactly when its phase does, and level the
+ * loudness.
+ */
 function trim(ctx, buf) {
   const ch = buf.getChannelData(0);
   let peak = 0;
   for (let i = 0; i < ch.length; i++) peak = Math.max(peak, Math.abs(ch[i]));
+  if (!peak) return buf;
   const thr = Math.max(0.003, peak * 0.03);
   let a = 0;
   let b = ch.length - 1;
@@ -35,9 +45,22 @@ function trim(ctx, buf) {
   while (b > a && Math.abs(ch[b]) < thr) b--;
   a = Math.max(0, a - Math.floor(buf.sampleRate * 0.015));
   b = Math.min(ch.length, b + Math.floor(buf.sampleRate * 0.12));
-  if (b - a < buf.sampleRate * 0.1) return buf;
+  if (b - a < buf.sampleRate * 0.1) { a = 0; b = ch.length; }
+  // Loudness of the voiced part only (pauses between words would drag a plain RMS down).
+  let sum = 0;
+  let n = 0;
+  for (let i = a; i < b; i++) {
+    const x = ch[i];
+    if (Math.abs(x) > peak * 0.05) { sum += x * x; n++; }
+  }
+  const rms = n ? Math.sqrt(sum / n) : peak;
+  const k = Math.min(SPEECH_RMS / rms, SPEECH_PEAK / peak);
   const out = ctx.createBuffer(buf.numberOfChannels, b - a, buf.sampleRate);
-  for (let c = 0; c < buf.numberOfChannels; c++) out.copyToChannel(buf.getChannelData(c).subarray(a, b), c);
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const d = buf.getChannelData(c).slice(a, b);
+    for (let i = 0; i < d.length; i++) d[i] *= k;
+    out.copyToChannel(d, c);
+  }
   return out;
 }
 

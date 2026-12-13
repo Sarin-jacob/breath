@@ -121,9 +121,25 @@ function trackPlayer(ctx, out, tracks, startId) {
   };
 }
 
-// Routing Web Audio through a MediaStream <audio> element is unreliable on iOS Safari (it can
-// play silently), so there we output directly and rely on the Audio Session API instead.
 const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+/** A few seconds of digital silence as a WAV blob URL (for the background keep-alive element). */
+let silentUrl = null;
+function silence() {
+  if (silentUrl) return silentUrl;
+  const rate = 8000;
+  const n = rate * 6;
+  const buf = new ArrayBuffer(44 + n);
+  const v = new DataView(buf);
+  const str = (o, s) => [...s].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
+  str(0, 'RIFF'); v.setUint32(4, 36 + n, true); str(8, 'WAVE');
+  str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+  str(36, 'data'); v.setUint32(40, n, true);
+  new Uint8Array(buf, 44).fill(128); // 8-bit PCM silence
+  silentUrl = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+  return silentUrl;
+}
 
 /** A small, clear bell note (sine partials with a soft strike). */
 function ding(ctx, dest, t, f, vel = 1, decay = 1.1) {
@@ -174,14 +190,20 @@ class AudioEngine {
       this.ctx = new AC({ latencyHint: 'playback' });
       const c = this.ctx;
       this.clock = createClock(c, { lookahead: 4 });
-      this.master = gain(c, 1);
+      // ~2 dB of headroom: even the loudest scape at full volume with a voice on top peaks
+      // below the limiter's knee.
+      this.master = gain(c, 0.8);
+      // A safety limiter only. It must stay idle in normal use: as a compressor (the old
+      // -10 dB threshold) every spoken cue pushed the whole mix down ~4 dB within 10 ms,
+      // so the music audibly cut out whenever two sounds overlapped.
       this.limiter = c.createDynamicsCompressor();
-      this.limiter.threshold.value = -10;
-      this.limiter.knee.value = 8;
-      this.limiter.ratio.value = 6;
-      this.limiter.attack.value = 0.01;
-      this.limiter.release.value = 0.3;
+      this.limiter.threshold.value = -3;
+      this.limiter.knee.value = 2;
+      this.limiter.ratio.value = 12;
+      this.limiter.attack.value = 0.003;
+      this.limiter.release.value = 0.25;
       this.master.connect(this.limiter);
+      this.limiter.connect(c.destination);
       this.music = gain(c, 0.7);
       this.duckGain = gain(c, 1);
       this.cues = gain(c, 0.5);
@@ -196,39 +218,50 @@ class AudioEngine {
     if (this.ctx.state !== 'running') {
       try { await this.ctx.resume(); } catch {}
     }
-    if (this.routedToElement) this.mediaEl.play().catch(() => {});
+    if (this.background && this.mediaEl) this.mediaEl.play().catch(() => {});
     this.scape?.resume?.();
     return true;
   }
 
   /**
-   * Background mode routes the graph through a media element. That gives the OS a real "media
-   * session" (lock-screen controls) and keeps audio alive with the screen off on most devices.
+   * Background mode plays a silent looping media element alongside Web Audio. That gives the OS
+   * a real "media session" (lock-screen controls) and keeps the page alive with the screen off.
+   *
+   * The sound itself always goes straight to the speakers. It used to be routed through a
+   * MediaStream into that element instead, which adds a second buffer between Web Audio and the
+   * device: on phones it underran whenever the mix got busier (dropouts) and added latency.
    */
   setBackground(on) {
     this.background = on;
     if (!this.ctx) return;
-    try { this.limiter.disconnect(); } catch {}
-    this.routedToElement = false;
-    if (on && !IS_IOS && this.ctx.createMediaStreamDestination) {
-      this.streamDest ||= this.ctx.createMediaStreamDestination();
+    if (on && !IS_IOS) {
       if (!this.mediaEl) {
         this.mediaEl = document.createElement('audio');
         this.mediaEl.setAttribute('playsinline', '');
-        this.mediaEl.srcObject = this.streamDest.stream;
+        this.mediaEl.loop = true;
+        this.mediaEl.src = silence();
       }
-      this.limiter.connect(this.streamDest);
-      this.routedToElement = true;
-      this.mediaEl.play().catch(() => {
-        // Autoplay refused: fall back to direct output so sound is never lost.
-        try { this.limiter.disconnect(); } catch {}
-        this.limiter.connect(this.ctx.destination);
-        this.routedToElement = false;
-      });
+      this.mediaEl.play().catch(() => {});
     } else {
       this.mediaEl?.pause();
-      this.limiter.connect(this.ctx.destination);
     }
+  }
+
+  /**
+   * The audio-clock time of the sound reaching the speakers right now. Visuals follow this, so
+   * the ring and labels change exactly when you hear the cue, not one output buffer earlier.
+   */
+  heardNow() {
+    const c = this.ctx;
+    if (!c) return this.now();
+    if (c.state === 'running' && c.getOutputTimestamp) {
+      const ts = c.getOutputTimestamp();
+      if (ts.contextTime > 0 && ts.performanceTime > 0) {
+        const t = ts.contextTime + (performance.now() - ts.performanceTime) / 1000;
+        return Math.min(c.currentTime, Math.max(0, t));
+      }
+    }
+    return Math.max(0, c.currentTime - (c.outputLatency || c.baseLatency || 0));
   }
 
   setVolumes({ music, voice, cues }) {
